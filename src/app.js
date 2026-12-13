@@ -43,8 +43,18 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
  * @param {boolean} [opts.secureCookies] Marcar la cookie como Secure (HTTPS)
  * @param {boolean} [opts.trustProxy] Confiar en X-Forwarded-* (detrás de Traefik/Nginx)
  * @param {number} [opts.loginMaxAttempts] Intentos de login por IP cada 15 min
+ * @param {number} [opts.apiMaxPerMinute] Peticiones a /api por IP y minuto
+ * @param {object} [opts.demo] Modo demo: { usuario, password, nota, maxMiembros }
  */
-function createApp({ db, sessionSecret, secureCookies = false, trustProxy = false, loginMaxAttempts = 10 }) {
+function createApp({
+    db,
+    sessionSecret,
+    secureCookies = false,
+    trustProxy = false,
+    loginMaxAttempts = 10,
+    apiMaxPerMinute = 300,
+    demo = null,
+}) {
     if (!sessionSecret) throw new Error('sessionSecret es obligatorio');
 
     const app = express();
@@ -74,6 +84,23 @@ function createApp({ db, sessionSecret, secureCookies = false, trustProxy = fals
     app.use(express.static(path.join(__dirname, '..', 'public')));
 
     app.get('/healthz', (req, res) => res.json({ ok: true }));
+
+    // En modo demo, el login muestra las credenciales públicas.
+    app.get('/demo.json', (req, res) => {
+        if (!demo) return res.status(404).json({ error: 'No es una demo' });
+        res.json({ usuario: demo.usuario, password: demo.password, nota: demo.nota || '' });
+    });
+
+    app.use(
+        '/api',
+        rateLimit({
+            windowMs: 60 * 1000,
+            limit: apiMaxPerMinute,
+            standardHeaders: 'draft-7',
+            legacyHeaders: false,
+            message: { error: 'Demasiadas peticiones. Inténtalo en un momento.' },
+        }),
+    );
 
     // --- Autenticación ---
 
@@ -141,6 +168,10 @@ function createApp({ db, sessionSecret, secureCookies = false, trustProxy = fals
             if (!nombre || !apellido) throw new HttpError(400, 'Nombre y apellido requeridos');
             if (nombre.length > MAX_NOMBRE || apellido.length > MAX_NOMBRE) {
                 throw new HttpError(400, `Nombre y apellido deben tener como máximo ${MAX_NOMBRE} caracteres`);
+            }
+            if (demo?.maxMiembros) {
+                const { count } = await db.get('SELECT COUNT(*) AS count FROM miembros');
+                if (count >= demo.maxMiembros) throw new HttpError(403, 'La demo alcanzó el límite de miembros. Se reinicia pronto.');
             }
             const { lastID } = await db.run('INSERT INTO miembros (nombre, apellido) VALUES (?, ?)', [nombre, apellido]);
             res.status(201).json({ id: lastID, nombre, apellido });

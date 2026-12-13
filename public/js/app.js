@@ -63,7 +63,9 @@ function getWeekDates(weekString) {
     sunday.setDate(monday.getDate() + 6);
     
     // Formato
-    const format = (d) => {
+    // Copia la fecha: antes se mutaba y el rango mostrado salía un día antes.
+    const format = (date) => {
+        const d = new Date(date);
         d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
         return d.toISOString().split('T')[0];
     };
@@ -111,11 +113,21 @@ const app = {
             const demo = await res.json();
             if (!demo.usuario) return;
             const hint = document.getElementById('login-demo-hint');
-            hint.innerHTML = `<i class="fa-solid fa-flask mr-1"></i> <strong>Demo:</strong> usuario <code>${escapeHtml(demo.usuario)}</code>, contraseña <code>${escapeHtml(demo.password)}</code>. ${escapeHtml(demo.nota || '')}`;
+            this.demo = demo;
+            hint.innerHTML = `
+                <p><i class="fa-solid fa-flask mr-1"></i> <strong>Demo:</strong> usuario <code>${escapeHtml(demo.usuario)}</code>, contraseña <code>${escapeHtml(demo.password)}</code>. ${escapeHtml(demo.nota || '')}</p>
+                <button type="button" onclick="app.usarDemo()" class="mt-2 w-full bg-amber-100 hover:bg-amber-200 text-amber-900 py-2 rounded-md font-medium transition-colors">Entrar con la cuenta demo</button>`;
             hint.classList.remove('hidden');
         } catch {
             /* sin modo demo */
         }
+    },
+
+    usarDemo() {
+        if (!this.demo) return;
+        document.getElementById('login-usuario').value = this.demo.usuario;
+        document.getElementById('login-password').value = this.demo.password;
+        document.getElementById('form-login').requestSubmit();
     },
 
     mostrarApp(usuario) {
