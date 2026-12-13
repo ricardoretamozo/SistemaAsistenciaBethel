@@ -243,3 +243,48 @@ describe('cabeceras de seguridad', () => {
         await ctx.db.close();
     });
 });
+
+describe('modo demo', () => {
+    const { resetDemoData, ensureDemoUser, MIEMBROS_DEMO } = require('../src/demo');
+
+    test('carga miembros ficticios y asistencia de semanas anteriores', async () => {
+        const db = await openDatabase(':memory:');
+        await resetDemoData(db, { today: new Date(2026, 11, 13) });
+        const { count } = await db.get('SELECT COUNT(*) AS count FROM miembros');
+        assert.equal(count, MIEMBROS_DEMO.length);
+        const asis = await db.all('SELECT DISTINCT fecha FROM asistencia ORDER BY fecha');
+        assert.ok(asis.length > 0);
+        assert.ok(asis.every((r) => r.fecha < '2026-12-13'));
+
+        // Reiniciar borra lo que agregaron los visitantes.
+        await db.run("INSERT INTO miembros (nombre, apellido) VALUES ('Visita', 'Temporal')");
+        await resetDemoData(db, { today: new Date(2026, 11, 13) });
+        assert.equal((await db.get('SELECT COUNT(*) AS count FROM miembros')).count, MIEMBROS_DEMO.length);
+        await db.close();
+    });
+
+    test('expone credenciales demo y limita miembros', async () => {
+        const db = await openDatabase(':memory:');
+        await ensureDemoUser(db, 'demo', 'demo1234');
+        await ensureDemoUser(db, 'demo', 'demo1234'); // idempotente
+        const app = createApp({
+            db,
+            sessionSecret: 's',
+            demo: { usuario: 'demo', password: 'demo1234', nota: 'x', maxMiembros: 1 },
+        });
+        const info = await request(app).get('/demo.json').expect(200);
+        assert.equal(info.body.usuario, 'demo');
+
+        const agent = request.agent(app);
+        await agent.post('/api/auth/login').send({ usuario: 'demo', password: 'demo1234' }).expect(200);
+        await agent.post('/api/miembros').send({ nombre: 'A', apellido: 'B' }).expect(201);
+        await agent.post('/api/miembros').send({ nombre: 'C', apellido: 'D' }).expect(403);
+        await db.close();
+    });
+
+    test('sin modo demo, /demo.json no existe', async () => {
+        const ctx = await setup();
+        await request(ctx.app).get('/demo.json').expect(404);
+        await ctx.db.close();
+    });
+});
