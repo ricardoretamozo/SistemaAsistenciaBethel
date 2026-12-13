@@ -2,6 +2,35 @@
 
 const API_URL = '/api';
 
+// Escapa texto antes de insertarlo con innerHTML (evita XSS con nombres de miembros).
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+class AuthError extends Error {}
+
+// fetch con JSON y manejo de sesión: un 401 devuelve al login.
+async function api(path, options = {}) {
+    const opts = { credentials: 'same-origin', ...options };
+    if (opts.body !== undefined) {
+        opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+        opts.body = JSON.stringify(opts.body);
+    }
+    const res = await fetch(`${API_URL}${path}`, opts);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !path.startsWith('/auth/login')) {
+        app.mostrarLogin();
+        throw new AuthError(data.error || 'Sesión expirada');
+    }
+    if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+    return data;
+}
+
 // Utilidades de Fechas
 function getTodayString() {
     const d = new Date();
@@ -50,8 +79,87 @@ const app = {
     eventoFijoSeleccionado: null,
     fechaAsistencia: getTodayString(),
 
-    // Inicialización
-    init() {
+    usuario: null,
+    iniciado: false,
+
+    // Inicialización: comprobar sesión antes de cargar datos
+    async init() {
+        try {
+            const me = await api('/auth/me');
+            this.mostrarApp(me.usuario);
+        } catch (error) {
+            if (!(error instanceof AuthError)) {
+                console.error(error);
+                this.mostrarLogin();
+            }
+        }
+    },
+
+    mostrarLogin() {
+        this.usuario = null;
+        document.getElementById('app-shell').classList.add('hidden');
+        document.getElementById('login-screen').classList.remove('hidden');
+        document.getElementById('login-usuario').focus();
+        this.cargarPistaDemo();
+    },
+
+    // Si el servidor está en modo demo, muestra las credenciales públicas.
+    async cargarPistaDemo() {
+        try {
+            const res = await fetch('/demo.json', { credentials: 'same-origin' });
+            if (!res.ok) return;
+            const demo = await res.json();
+            if (!demo.usuario) return;
+            const hint = document.getElementById('login-demo-hint');
+            hint.innerHTML = `<i class="fa-solid fa-flask mr-1"></i> <strong>Demo:</strong> usuario <code>${escapeHtml(demo.usuario)}</code>, contraseña <code>${escapeHtml(demo.password)}</code>. ${escapeHtml(demo.nota || '')}`;
+            hint.classList.remove('hidden');
+        } catch {
+            /* sin modo demo */
+        }
+    },
+
+    mostrarApp(usuario) {
+        this.usuario = usuario;
+        document.getElementById('login-screen').classList.add('hidden');
+        document.getElementById('app-shell').classList.remove('hidden');
+        document.getElementById('usuario-actual').textContent = usuario;
+        if (!this.iniciado) {
+            this.iniciado = true;
+            this.cargarDatosIniciales();
+        } else {
+            this.cargarMiembros();
+        }
+    },
+
+    async login(e) {
+        e.preventDefault();
+        const usuario = document.getElementById('login-usuario').value.trim();
+        const password = document.getElementById('login-password').value;
+        const errorEl = document.getElementById('login-error');
+        const submit = document.getElementById('login-submit');
+        errorEl.classList.add('hidden');
+        submit.disabled = true;
+        try {
+            const data = await api('/auth/login', { method: 'POST', body: { usuario, password } });
+            document.getElementById('login-password').value = '';
+            this.mostrarApp(data.usuario);
+        } catch (error) {
+            errorEl.textContent = error.message;
+            errorEl.classList.remove('hidden');
+        } finally {
+            submit.disabled = false;
+        }
+    },
+
+    async logout() {
+        try {
+            await api('/auth/logout', { method: 'POST' });
+        } finally {
+            this.mostrarLogin();
+        }
+    },
+
+    cargarDatosIniciales() {
         this.mostrarFechaEstatica();
         this.cargarEventosFijos().then(() => {
             this.renderTarjetasEventosHoy();
@@ -105,7 +213,7 @@ const app = {
         const icon = type === 'success' ? '<i class="fa-solid fa-check-circle text-emerald-500"></i>' : '<i class="fa-solid fa-circle-exclamation text-red-500"></i>';
 
         alertBox.className = `flex items-center gap-3 p-4 mb-2 rounded-lg border ${bgColor} ${borderColor} ${textColor} shadow-sm animate-[fadeIn_0.3s_ease-out]`;
-        alertBox.innerHTML = `${icon} <span class="font-medium">${message}</span>`;
+        alertBox.innerHTML = `${icon} <span class="font-medium">${escapeHtml(message)}</span>`;
         
         container.appendChild(alertBox);
 
@@ -119,11 +227,11 @@ const app = {
     // API: Miembros
     async cargarMiembros() {
         try {
-            const res = await fetch(`${API_URL}/miembros`);
-            this.miembros = await res.json();
+            this.miembros = await api('/miembros');
             this.renderMiembros();
             if(this.eventoFijoSeleccionado) this.renderAsistenciaTable();
         } catch (error) {
+            if (error instanceof AuthError) return;
             console.error('Error cargando miembros:', error);
             this.showAlert('Error al cargar la lista de miembros', 'error');
         }
@@ -135,20 +243,17 @@ const app = {
         const apellidoInput = document.getElementById('miembro-apellido');
         
         try {
-            const res = await fetch(`${API_URL}/miembros`, {
+            await api('/miembros', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ nombre: nombreInput.value.trim(), apellido: apellidoInput.value.trim() })
+                body: { nombre: nombreInput.value.trim(), apellido: apellidoInput.value.trim() }
             });
-
-            if (res.ok) {
-                this.showAlert('Miembro agregado correctamente');
-                nombreInput.value = '';
-                apellidoInput.value = '';
-                this.cargarMiembros();
-            }
+            this.showAlert('Miembro agregado correctamente');
+            nombreInput.value = '';
+            apellidoInput.value = '';
+            this.cargarMiembros();
         } catch (error) {
-            this.showAlert('Error al guardar', 'error');
+            if (error instanceof AuthError) return;
+            this.showAlert(`Error al guardar: ${error.message}`, 'error');
         }
     },
 
@@ -167,10 +272,10 @@ const app = {
             li.className = 'p-4 hover:bg-gray-50 transition-colors flex items-center';
             li.innerHTML = `
                 <div class="h-10 w-10 rounded-full bg-brand-100 text-brand-600 flex items-center justify-center font-bold mr-4">
-                    ${m.nombre.charAt(0)}${m.apellido.charAt(0)}
+                    ${escapeHtml(m.nombre.charAt(0))}${escapeHtml(m.apellido.charAt(0))}
                 </div>
                 <div>
-                    <p class="font-medium text-gray-800">${m.apellido}, ${m.nombre}</p>
+                    <p class="font-medium text-gray-800">${escapeHtml(m.apellido)}, ${escapeHtml(m.nombre)}</p>
                     <p class="text-xs text-gray-400">ID: ${m.id.toString().padStart(3, '0')}</p>
                 </div>
             `;
@@ -181,8 +286,7 @@ const app = {
     // API: Eventos Fijos
     async cargarEventosFijos() {
         try {
-            const res = await fetch(`${API_URL}/eventos_fijos`);
-            this.eventosFijos = await res.json();
+            this.eventosFijos = await api('/eventos_fijos');
         } catch (error) {
             console.error('Error cargando eventos fijos:', error);
         }
@@ -229,7 +333,7 @@ const app = {
                         <i class="fa-solid ${icon}"></i>
                     </div>
                     <div>
-                        <h4 class="font-bold text-lg leading-tight mb-1">${e.nombre}</h4>
+                        <h4 class="font-bold text-lg leading-tight mb-1">${escapeHtml(e.nombre)}</h4>
                         <span class="text-xs uppercase font-medium tracking-wider opacity-80">Tocar para abrir</span>
                     </div>
                 </div>
@@ -258,8 +362,7 @@ const app = {
     async cargarAsistenciaParaEvento() {
         if (!this.eventoFijoSeleccionado) return;
         try {
-            const res = await fetch(`${API_URL}/asistencia/${this.eventoFijoSeleccionado}/${this.fechaAsistencia}`);
-            const registros = await res.json();
+            const registros = await api(`/asistencia/${this.eventoFijoSeleccionado}/${this.fechaAsistencia}`);
             
             this.asistenciaActual = {};
             registros.forEach(reg => {
@@ -273,6 +376,7 @@ const app = {
 
             this.renderAsistenciaTable();
         } catch (error) {
+            if (error instanceof AuthError) return;
             console.error('Error cargando asistencia', error);
             this.showAlert('Error al cargar la tabla de asistencia', 'error');
         }
@@ -306,7 +410,7 @@ const app = {
                         <button onclick="app.setAspa(${m.id})" title="Marcar con Aspa (Presente)" class="w-10 h-10 rounded-full border border-gray-300 text-gray-400 hover:text-white hover:bg-emerald-500 hover:border-emerald-500 transition-all flex items-center justify-center">
                             <i class="fa-solid fa-check"></i>
                         </button>
-                        <button onclick="signaturePad.open(${m.id}, '${m.nombre} ${m.apellido}')" title="Firmar (Presente)" class="w-10 h-10 rounded-full border border-gray-300 text-gray-400 hover:text-white hover:bg-brand-500 hover:border-brand-500 transition-all flex items-center justify-center">
+                        <button onclick="app.abrirFirma(${m.id})" title="Firmar (Presente)" class="w-10 h-10 rounded-full border border-gray-300 text-gray-400 hover:text-white hover:bg-brand-500 hover:border-brand-500 transition-all flex items-center justify-center">
                             <i class="fa-solid fa-pen-nib"></i>
                         </button>
                     </div>
@@ -322,7 +426,7 @@ const app = {
             } else if (registro.tipo_registro === 'firma') {
                 htmlAccion = `
                     <div class="flex justify-center items-center gap-2">
-                        <img src="${registro.firma_base64}" class="signature-img-preview border border-gray-200" title="Firma Registrada">
+                        <img src="${escapeHtml(registro.firma_base64)}" class="signature-img-preview border border-gray-200" title="Firma Registrada">
                         <button onclick="app.removeAsistencia(${m.id})" title="Borrar Firma" class="w-8 h-8 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white transition-all flex items-center justify-center">
                              <i class="fa-solid fa-trash-alt text-xs"></i>
                         </button>
@@ -333,7 +437,7 @@ const app = {
             tr.innerHTML = `
                 <td class="p-4 text-center text-gray-500 font-medium">${index + 1}</td>
                 <td class="p-4">
-                    <span class="font-medium text-gray-800">${m.apellido}</span>, <span class="text-gray-600">${m.nombre}</span>
+                    <span class="font-medium text-gray-800">${escapeHtml(m.apellido)}</span>, <span class="text-gray-600">${escapeHtml(m.nombre)}</span>
                 </td>
                 <td class="p-4">
                     ${htmlAccion}
@@ -341,6 +445,11 @@ const app = {
             `;
             tbody.appendChild(tr);
         });
+    },
+
+    abrirFirma(miembroId) {
+        const m = this.miembros.find(x => x.id === miembroId);
+        if (m) signaturePad.open(m.id, `${m.nombre} ${m.apellido}`);
     },
 
     setAspa(miembroId) {
@@ -370,23 +479,20 @@ const app = {
         });
 
         try {
-            const res = await fetch(`${API_URL}/asistencia`, {
+            await api('/asistencia', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+                body: {
                     evento_fijo_id: this.eventoFijoSeleccionado,
                     fecha: this.fechaAsistencia,
                     registros: registrosArray
-                })
+                }
             });
-
-            if (res.ok) {
-                this.showAlert('Registro de asistencia guardado exitosamente.');
-                this.cargarAsistenciaParaEvento();
-            }
+            this.showAlert('Registro de asistencia guardado exitosamente.');
+            this.cargarAsistenciaParaEvento();
         } catch (error) {
+            if (error instanceof AuthError) return;
             console.error(error);
-            this.showAlert('Error al procesar la asistencia', 'error');
+            this.showAlert(`Error al procesar la asistencia: ${error.message}`, 'error');
         }
     },
 
@@ -412,8 +518,8 @@ const app = {
             `Del ${range.mondayObj.toLocaleDateString('es-ES')} al ${range.sundayObj.toLocaleDateString('es-ES')}`;
 
         try {
-            const res = await fetch(`${API_URL}/reportes/semana?fecha_inicio=${range.start}&fecha_fin=${range.end}`);
-            const data = await res.json(); // Array plano de asistencias
+            const params = new URLSearchParams({ fecha_inicio: range.start, fecha_fin: range.end });
+            const data = await api(`/reportes/semana?${params}`); // Array plano de asistencias
 
             // Encontrar qué eventos realmente ocurrieron (tienen al menos 1 asistencia) para ser columnas
             // Si queremos mostrar TODOS los posibles, podríamos generar columnas para cada dia x cada eventoFijo
@@ -436,7 +542,7 @@ const app = {
                         fijoId: row.evento_fijo_id,
                         tituloHTML: `
                             <div class="flex flex-col text-center uppercase tracking-wide text-xs">
-                                <span>${row.evento_nombre}</span>
+                                <span>${escapeHtml(row.evento_nombre)}</span>
                                 <span class="font-normal opacity-75">${nameDay} ${d}</span>
                             </div>
                         `
@@ -488,7 +594,7 @@ const app = {
                 let htmlTR = `
                     <td class="border border-gray-300 p-2 text-center text-sm sticky left-0 bg-white z-0 shadow-[1px_0_0_#d1d5db]">${idx + 1}</td>
                     <td class="border border-gray-300 p-2 text-sm uppercase sticky left-12 bg-white z-0 shadow-[1px_0_0_#d1d5db]">
-                        ${m.apellido}, ${m.nombre}
+                        ${escapeHtml(m.apellido)}, ${escapeHtml(m.nombre)}
                     </td>
                 `;
 
@@ -517,6 +623,7 @@ const app = {
             });
 
         } catch (error) {
+            if (error instanceof AuthError) return;
             console.error('Error generando reporte semanal:', error);
             this.showAlert('Error al generar la matriz semanal', 'error');
         }
